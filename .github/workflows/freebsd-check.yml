@@ -1,0 +1,54 @@
+# Test-only workflow for checking the #1318 fix on FreeBSD.
+# Lives on the ci-1318 branch only; it is not part of the PR.
+# Mirrors the old .cirrus.yml check_task.
+name: FreeBSD make check
+
+on:
+  push:
+    branches: [ci-1318]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        # fix  = release-3.4 + the #1318 patch
+        # base = plain release-3.4, to see which failures already existed
+        variant: [fix, base]
+    name: make check (${{ matrix.variant }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+
+      - name: Use plain release-3.4 for the base run
+        if: matrix.variant == 'base'
+        run: |
+          git checkout HEAD~2 -- src/share/poudriere/common.sh
+          git diff --cached --stat
+
+      - name: make check on FreeBSD 14.3
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          mem: 8192
+          prepare: |
+            mount -t fdescfs fdescfs /dev/fd || true
+            env ASSUME_ALWAYS_YES=yes pkg bootstrap -f
+            env IGNORE_OSVERSION=yes pkg update -f
+          run: |
+            set -e
+            ./configure --enable-debug=yes || { cat config.log; exit 1; }
+            make -j4
+            make -C test prep
+            rc=0
+            make -s -j4 check SH=sh VERBOSE=1 TESTS_SKIP_BUILD=1 || rc=$?
+            echo "================ test-suite.log ================"
+            cat test/test-suite.log || true
+            echo "================ FAILED TESTS ================"
+            grep -E '^(FAIL|ERROR):' test/test-suite.log || true
+            exit $rc
